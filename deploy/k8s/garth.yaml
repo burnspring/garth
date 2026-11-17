@@ -1,0 +1,179 @@
+# Session sandboxes for garth in a cluster, on kubernetes-sigs/agent-sandbox
+# (v1.0.10). The control plane is control-plane.yaml, in garth-system; the
+# single-node k3s box uses single-node.yaml instead.
+#
+# A session is a SandboxClaim on the pool below, created and deleted by the
+# control plane. Session pods run under gVisor, with a read-only root, on a
+# node pool of their own (label garth/pool=sessions, taint
+# garth/sessions=true:NoSchedule) whose instance metadata hop limit is 1 and
+# whose instance role does only what joining the cluster needs.
+#
+# Reference target: EKS with managed node groups (see eks-nodegroups.md).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: garth
+  labels:
+    kubernetes.io/metadata.name: garth
+    # The API server refuses a pod here that isn't locked down (privileged,
+    # host namespaces, hostPath, running as root, added capabilities),
+    # whatever a template says. Session pods already meet "restricted".
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+# What all sessions together may take from the cluster. CHANGE to the size
+# of the session node pool; the defaults fit about fifty sessions.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: garth-sessions
+  namespace: garth
+spec:
+  hard:
+    pods: "60"
+    requests.cpu: "30"
+    requests.memory: 60Gi
+    limits.memory: 120Gi
+    persistentvolumeclaims: "60"
+    requests.storage: 300Gi
+---
+# A template that forgets its limits still gets some.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: garth-sessions
+  namespace: garth
+spec:
+  limits:
+  - type: Container
+    default: {cpu: "1", memory: 1536Mi, ephemeral-storage: 2Gi}
+    defaultRequest: {cpu: 100m, memory: 256Mi, ephemeral-storage: 256Mi}
+---
+# gVisor, installed on the session nodes (runsc as a containerd shim).
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc
+scheduling:
+  nodeSelector:
+    garth/pool: sessions
+  tolerations:
+  - {key: garth/sessions, operator: Equal, value: "true", effect: NoSchedule}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: garth-session
+  namespace: garth
+spec:
+  networkPolicyManagement: Managed
+  networkPolicy:
+    # Only the control plane pod may open the shim and the preview ports.
+    ingress:
+    - from:
+      - namespaceSelector:
+          matchLabels: {kubernetes.io/metadata.name: garth-system}
+        podSelector:
+          matchLabels: {app.kubernetes.io/name: garth-control-plane}
+      ports:
+      - {protocol: TCP, port: 7681}
+      # The session preview: an app the agent runs, seen through the control plane.
+      - {protocol: TCP, port: 1024, endPort: 65535}
+    egress:
+    # The control plane's pod listener, and nothing else: git, the model
+    # gateway, Toft, git hosts as the person, and the egress proxy that every
+    # other connection goes through (HTTPS_PROXY in the pod). The proxy
+    # applies Admin → Sandbox's destinations and adds project secrets; it
+    # refuses the VPC, the cluster and instance metadata whatever DNS says.
+    - to:
+      - namespaceSelector:
+          matchLabels: {kubernetes.io/metadata.name: garth-system}
+        podSelector:
+          matchLabels: {app.kubernetes.io/name: garth-control-plane}
+      ports:
+      - {protocol: TCP, port: 8091}
+    # DNS, for names the sandbox looks up itself — to the cluster's DNS pods
+    # only, never port 53 anywhere else (that would be a way out around the
+    # proxy). The proxy resolves the names it connects to, so if a session
+    # installs packages and deploys to Toft with this rule removed, remove it.
+    - to:
+      - namespaceSelector:
+          matchLabels: {kubernetes.io/metadata.name: kube-system}
+        podSelector:
+          matchLabels: {k8s-app: kube-dns}
+      ports:
+      - {protocol: UDP, port: 53}
+      - {protocol: TCP, port: 53}
+  volumeClaimTemplates:
+  - metadata:
+      name: workspace
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: gp3
+      resources:
+        requests:
+          storage: 5Gi
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: garth-session
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector:
+        garth/pool: sessions
+      tolerations:
+      - {key: garth/sessions, operator: Equal, value: "true", effect: NoSchedule}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: session
+        # CHANGE: your registry's copy, by digest (garth-session@sha256:…),
+        # so the image a session runs is the one that was built and read.
+        image: garth-session:0.5.0
+        ports:
+        - containerPort: 7681
+        env:
+        - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+        # CHANGE, then uncomment: the control plane's public key, so the
+        # shim takes its session only from this control plane and not from
+        # whatever reaches its port. The control plane logs the value at
+        # start, and Admin → System shows it until it is set.
+        # - {name: GARTH_INIT_KEY, value: "MFkw…"}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: 100m, memory: 256Mi}
+          limits: {cpu: "1", memory: 1536Mi}
+        # Everything the shim, Pi and the agent write is under /workspace
+        # (HOME is /workspace/home); /tmp and the image user's own home are
+        # the only other writable places.
+        volumeMounts:
+        - {name: workspace, mountPath: /workspace}
+        - {name: tmp, mountPath: /tmp}
+        - {name: home, mountPath: /home/node}
+      volumes:
+      - name: tmp
+        emptyDir: {sizeLimit: 1Gi}
+      - name: home
+        emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: garth
+  namespace: garth
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: garth-session

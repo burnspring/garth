@@ -1,0 +1,11 @@
+{
+  "name": "garth-shim",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'"
+  },
+  "dependencies": {
+    "ws": "8.22.2"
+  }
+}

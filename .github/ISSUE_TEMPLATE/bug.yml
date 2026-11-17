@@ -1,0 +1,37 @@
+name: Bug
+description: Something in Garth does not work as the manuals say it should.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`garth version`, or the version on Admin → System."
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Where Garth runs
+      options:
+        - One node (k3s)
+        - A Kubernetes cluster
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Garth's output or a session's. Remove anything secret first.
+      render: text

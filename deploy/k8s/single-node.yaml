@@ -1,0 +1,103 @@
+# Session sandboxes for garth on the single-node k3s box, on
+# kubernetes-sigs/agent-sandbox (v1.0.10).
+#
+# A session is a SandboxClaim on the pool below, created and deleted by the
+# control plane. Here the control plane runs on the node itself and is
+# reached from pods at the cni0 bridge address, 10.42.0.1 on k3s. A real
+# cluster uses garth.yaml and control-plane.yaml instead.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: garth
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: garth-session
+  namespace: garth
+spec:
+  networkPolicyManagement: Managed
+  networkPolicy:
+    # Only the control plane (the node, via cni0) may open the shim.
+    ingress:
+    - from:
+      - ipBlock: {cidr: 10.42.0.1/32}
+      ports:
+      - {protocol: TCP, port: 7681}
+      # The session preview: an app the agent runs, seen through the control plane.
+      - {protocol: TCP, port: 1024, endPort: 65535}
+    egress:
+    # The control plane's pod listener, and nothing else: git, the model
+    # gateway, Toft, git hosts as the person, and the egress proxy that every
+    # other connection goes through (HTTPS_PROXY in the pod). The proxy
+    # applies Admin → Sandbox's destinations and adds project secrets; it
+    # refuses the VPC, the cluster and instance metadata whatever DNS says.
+    - to:
+      - ipBlock: {cidr: 10.42.0.1/32}
+      ports:
+      - {protocol: TCP, port: 8091}
+    # DNS, for names the sandbox looks up itself — to the cluster's DNS pods
+    # only, never port 53 anywhere else (that would be a way out around the
+    # proxy). The proxy resolves the names it connects to, so if a session
+    # installs packages and deploys to Toft with this rule removed, remove it.
+    - to:
+      - namespaceSelector:
+          matchLabels: {kubernetes.io/metadata.name: kube-system}
+        podSelector:
+          matchLabels: {k8s-app: kube-dns}
+      ports:
+      - {protocol: UDP, port: 53}
+      - {protocol: TCP, port: 53}
+  volumeClaimTemplates:
+  - metadata:
+      name: workspace
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: local-path
+      resources:
+        requests:
+          storage: 5Gi
+  podTemplate:
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: session
+        image: garth-session:0.5.0
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 7681
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: 100m, memory: 256Mi}
+          limits: {cpu: "1", memory: 1536Mi}
+        volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        - {name: tmp, mountPath: /tmp}
+        - {name: home, mountPath: /home/node}
+      # The image is read-only: a session writes its workspace and these.
+      volumes:
+      - name: tmp
+        emptyDir: {sizeLimit: 1Gi}
+      - name: home
+        emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: garth
+  namespace: garth
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: garth-session

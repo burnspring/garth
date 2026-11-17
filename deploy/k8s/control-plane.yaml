@@ -1,0 +1,221 @@
+# The garth control plane in a cluster: one replica (SQLite, the bare
+# repositories and the in-memory Toft keys assume one), its data on one
+# volume, on a node session pods can't schedule on, reachable only by the
+# peers each listener is for.
+#
+#   8090  the UI — from the ingress controller only
+#   8091  the pod listener (git, model gateway, Toft, egress proxy) — from
+#         session pods only
+#
+# Apply after garth.yaml. Replace the values marked CHANGE. The control
+# plane nodes carry label garth/pool=control-plane and taint
+# garth/control-plane=true:NoSchedule (see eks-nodegroups.md); its AWS role
+# (IRSA) is iam-control-plane.json.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: garth-system
+  labels:
+    kubernetes.io/metadata.name: garth-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: garth-control-plane
+  namespace: garth-system
+  annotations:
+    # CHANGE: the IAM role from iam-control-plane.json (IRSA).
+    eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/garth-control-plane
+---
+# What the control plane does in the sessions' namespace: make, read and
+# delete claims; read what it offers (templates, warm pools) and the pods it
+# reports on; set the warm pool's size (Admin → Settings) and replace an idle
+# sandbox the pool made from an older template. Nothing it can use to change
+# a template or a pod, or to touch a sandbox someone's session holds (Garth
+# deletes only the ones the pool still owns).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: garth-control-plane
+  namespace: garth
+rules:
+- apiGroups: [extensions.agents.x-k8s.io]
+  resources: [sandboxclaims]
+  verbs: [create, get, list, watch, delete]
+- apiGroups: [extensions.agents.x-k8s.io]
+  resources: [sandboxtemplates]
+  verbs: [get, list]
+- apiGroups: [extensions.agents.x-k8s.io]
+  resources: [sandboxwarmpools]
+  verbs: [get, list, patch]
+- apiGroups: [agents.x-k8s.io]
+  resources: [sandboxes]
+  verbs: [get, list, delete]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, list]
+- apiGroups: [metrics.k8s.io]
+  resources: [pods]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: garth-control-plane
+  namespace: garth
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: garth-control-plane}
+subjects:
+- {kind: ServiceAccount, name: garth-control-plane, namespace: garth-system}
+---
+# For the System page: the node count and the runtime classes. Read only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: garth-control-plane-read
+rules:
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [list]
+- apiGroups: [node.k8s.io]
+  resources: [runtimeclasses]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: garth-control-plane-read
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: garth-control-plane-read}
+subjects:
+- {kind: ServiceAccount, name: garth-control-plane, namespace: garth-system}
+---
+# How session pods reach the pod listener (GARTH_POD_URL).
+apiVersion: v1
+kind: Service
+metadata:
+  name: garth-pods
+  namespace: garth-system
+spec:
+  selector: {app.kubernetes.io/name: garth-control-plane}
+  ports:
+  - {name: pods, port: 8091, targetPort: 8091}
+---
+# What the Ingress sends to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: garth-ui
+  namespace: garth-system
+spec:
+  selector: {app.kubernetes.io/name: garth-control-plane}
+  ports:
+  - {name: ui, port: 8090, targetPort: 8090}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: garth-control-plane
+  namespace: garth-system
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: garth-control-plane}
+  policyTypes: [Ingress]
+  ingress:
+  # The pod listener: session pods only.
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: garth}
+      podSelector:
+        matchLabels: {app.kubernetes.io/name: garth-session}
+    ports:
+    - {protocol: TCP, port: 8091}
+  # The UI: the ingress controller only. CHANGE to match yours; for an AWS
+  # load balancer in IP mode, an ipBlock of its subnets instead.
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+      podSelector:
+        matchLabels: {app.kubernetes.io/name: ingress-nginx}
+    ports:
+    - {protocol: TCP, port: 8090}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: garth-control-plane
+  namespace: garth-system
+spec:
+  replicas: 1
+  serviceName: garth-ui
+  selector:
+    matchLabels: {app.kubernetes.io/name: garth-control-plane}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: garth-control-plane}
+    spec:
+      serviceAccountName: garth-control-plane
+      enableServiceLinks: false
+      nodeSelector:
+        garth/pool: control-plane
+      tolerations:
+      - {key: garth/control-plane, operator: Equal, value: "true", effect: NoSchedule}
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: garth
+        # CHANGE: by digest (garth@sha256:…), not a tag that can move.
+        image: garth:CHANGE
+        ports:
+        - {name: ui, containerPort: 8090}
+        - {name: pods, containerPort: 8091}
+        env:
+        # A subdirectory Garth creates (owner-only): the volume root stays
+        # owned by root, and uid 1000 can't tighten its mode.
+        - {name: GARTH_DATA, value: /data/garth}
+        # Both listeners bind all addresses inside the pod; the policy
+        # above decides who reaches each.
+        - {name: GARTH_UI_ADDR, value: "0.0.0.0:8090"}
+        - {name: GARTH_POD_ADDR, value: "0.0.0.0:8091"}
+        - {name: GARTH_POD_URL, value: "http://garth-pods.garth-system.svc.cluster.local:8091"}
+        - {name: GARTH_NAMESPACE, value: garth}
+        # A session token is taken only from its own pod's address. Starts
+        # as "log": watch for "isn't its pod's" in the log for a day (a CNI
+        # that rewrites pod addresses on the way to a Service would show
+        # there), then set "enforce".
+        - {name: GARTH_POD_BIND, value: "log"}
+        # The address sandboxes are tested against being able to reach.
+        - name: POD_IP
+          valueFrom: {fieldRef: {fieldPath: status.podIP}}
+        # No kubeconfig file in the image: the pod's service account is used.
+        - {name: AWS_REGION, value: us-east-1}                  # CHANGE
+        - {name: GARTH_KMS_KEY, value: "alias/garth"}           # CHANGE
+        # The ingress controller's pod addresses (CHANGE: the VPC's pod CIDR).
+        - {name: GARTH_TRUSTED_PROXIES, value: "10.0.0.0/16"}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: 500m, memory: 1Gi}
+          limits: {memory: 4Gi}
+        readinessProbe:
+          tcpSocket: {port: 8090}
+          periodSeconds: 10
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: tmp
+        emptyDir: {sizeLimit: 2Gi}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: gp3
+      resources:
+        requests:
+          storage: 50Gi

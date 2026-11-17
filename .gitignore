@@ -1,0 +1,6 @@
+/.data/
+/.data-garth/
+/bin/
+node_modules/
+/.data.log
+__pycache__/
