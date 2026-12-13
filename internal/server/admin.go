@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -233,4 +234,45 @@ func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request, u store.User
 		}
 	}
 	writeJSON(w, http.StatusOK, evs)
+}
+
+// adminDeleteUser removes a person who owns no projects of their own. Their
+// live sessions end and their sign-ins stop at once.
+func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request, admin store.User) {
+	ctx := r.Context()
+	target, err := s.store.UserByName(ctx, r.PathValue("name"))
+	if errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusNotFound, "nobody by that name")
+		return
+	} else if err != nil {
+		internal(w, err)
+		return
+	}
+	switch {
+	case target.ID == admin.ID:
+		fail(w, http.StatusBadRequest, "you can't delete yourself")
+		return
+	case target.Username == store.LocalAdminName:
+		fail(w, http.StatusBadRequest, "the local administrator is turned off on the control plane (garth local-admin disable), not deleted")
+		return
+	}
+	if ps, err := s.store.ProjectsOwnedBy(ctx, target.ID); err != nil {
+		internal(w, err)
+		return
+	} else if len(ps) > 0 {
+		fail(w, http.StatusConflict, fmt.Sprintf("%s owns %d project(s); delete them or transfer them to someone else first", target.Username, len(ps)))
+		return
+	}
+	n := s.endUserSessions(ctx, target, "the person was deleted")
+	_ = s.store.RevokeLogins(ctx, target.ID, "")
+	s.dropUserClients(target.ID, "", "your account was deleted")
+	if err := s.store.RemoveUser(ctx, target.ID, admin.ID); errors.Is(err, store.ErrOwnsProjects) {
+		fail(w, http.StatusConflict, target.Username+" owns projects; delete them or transfer them first")
+		return
+	} else if err != nil {
+		internal(w, err)
+		return
+	}
+	s.audit(r, admin, "user.delete", target.Username, fmt.Sprintf("%d session(s) ended", n))
+	w.WriteHeader(http.StatusNoContent)
 }

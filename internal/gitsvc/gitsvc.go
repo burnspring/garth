@@ -588,6 +588,46 @@ func (s *Service) PushUpstream(ctx context.Context, id, upstream, branch string,
 	return err
 }
 
+// PushUpstreamTo pushes one commit of the project's repo onto a branch of
+// its upstream, as rm says: Fix with Garth's Ship, which puts a session's
+// head onto the branch an app deploys from. Never forced — a branch that
+// moved since is refused by the host as non-fast-forward, and so is anything
+// the host's own rules for the person refuse.
+func (s *Service) PushUpstreamTo(ctx context.Context, id, upstream, head, branch string, rm Remote) error {
+	if !ValidRef(branch) || !isHash(head) {
+		return ErrBadRef
+	}
+	if !strings.HasPrefix(upstream, "https://") {
+		return ErrNotHTTPS
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	l := s.lock(id)
+	l.RLock()
+	defer l.RUnlock()
+	_, err := run(ctx, s.path(id), rm.env(), "push", "-q", upstream, head+":refs/heads/"+branch)
+	return err
+}
+
+// IsNonFastForward says whether a push failed because the branch has commits
+// the pushed one doesn't: somebody pushed to it since.
+func IsNonFastForward(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return strings.Contains(m, "non-fast-forward") || strings.Contains(m, "fetch first") || strings.Contains(m, "[rejected]")
+}
+
+// IsAncestor says whether commit a is on b's history (or is b).
+func (s *Service) IsAncestor(ctx context.Context, id, a, b string) bool {
+	if !isHash(a) || !isHash(b) {
+		return false
+	}
+	_, err := run(ctx, s.path(id), nil, "merge-base", "--is-ancestor", a, b)
+	return err == nil
+}
+
 // FetchUpstream updates refs in the project's repo from its upstream, as rm
 // says: specs are git refspecs (src:dst, + to force).
 func (s *Service) FetchUpstream(ctx context.Context, id, upstream string, specs []string, rm Remote) error {

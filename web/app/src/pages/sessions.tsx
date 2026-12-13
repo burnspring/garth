@@ -89,6 +89,7 @@ export function SessionsPage() {
                 <TableHead className="w-full">Project</TableHead>
                 <TableHead>State</TableHead>
                 <TableHead className="hidden @2xl:table-cell">Started</TableHead>
+                <TableHead className="hidden @xl:table-cell">Ended</TableHead>
                 <TableHead className="text-right">Cost</TableHead>
                 <TableHead><span className="sr-only">Actions</span></TableHead>
               </TableRow>
@@ -103,6 +104,7 @@ export function SessionsPage() {
                   </TableCell>
                   <TableCell><StatusBadge status={r.state} /></TableCell>
                   <TableCell className="hidden text-muted-foreground @2xl:table-cell"><RelativeTime iso={r.started} /></TableCell>
+                  <TableCell className="hidden text-muted-foreground @xl:table-cell"><RelativeTime iso={r.ended ?? ""} /></TableCell>
                   <TableCell className="text-right tabular-nums text-muted-foreground">{money(r.cost)}</TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
                     <DropdownMenu>

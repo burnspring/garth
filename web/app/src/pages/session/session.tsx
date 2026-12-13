@@ -51,6 +51,7 @@ import type { FileContent, FileEntry, InstructionChange } from "@/lib/types";
 import { RelativeTime } from "@/components/relative-time";
 import { StatusBadge } from "@/components/status-badge";
 import { hostOf } from "@/lib/git-host";
+import { ShipBar } from "./ship";
 
 export function SessionPage() {
   const { id = "" } = useParams();
@@ -255,6 +256,10 @@ function SessionWorkspace({ d }: { d: SessionDetail }) {
       </div>
 
       {s.blocked && <BudgetBlocked message={s.blocked} onRetry={s.clearBlocked} />}
+      {/* Fix with Garth: the session's person ships the fix to the live app. */}
+      {x.fix && d.mine && (
+        <ShipBar sessionId={x.id} fix={x.fix} on={s.on} unpushed={!!s.git && (s.git.files.length > 0 || s.git.unpushed > 0)} />
+      )}
       {idleWarn && live && access !== "watch" && (
         <Notice tone="neutral" action={<Button size="sm" variant="outline" onClick={() => { s.send({ type: "keepalive" }); setIdleWarn(false); }}>Keep working</Button>}>
           Nothing has happened here for {(policies.data?.session_idle_minutes ?? 60) - 5} minutes. This session pauses in 5 minutes to stop spending; your work and the conversation are kept.

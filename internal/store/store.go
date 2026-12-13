@@ -72,6 +72,28 @@ type Session struct {
 	// under, fixed when it was made; empty when there was none.
 	PolicyProject string `json:"policy_project,omitempty"`
 	PolicyCommit  string `json:"policy_commit,omitempty"`
+	// Base is the branch the session's branch was cut from, when it is not
+	// the project's default: a fix starts from the branch the app deploys
+	// from. Empty means the default branch.
+	Base string `json:"base,omitempty"`
+	// Fix is the failure the session was opened to fix, from Toft's Fix with
+	// Garth link; nil for any other session. FixPrompted is whether the agent
+	// has been told about it yet.
+	Fix         *SessionFix `json:"fix,omitempty"`
+	FixPrompted bool        `json:"-"`
+}
+
+// SessionFix names a failure on a Toft app by id — never its text — and
+// where Ship takes the fix: the install, the app and the branch it deploys
+// from.
+type SessionFix struct {
+	Kind        string `json:"kind"` // deploy, run or event
+	ID          string `json:"id"`
+	InstallID   string `json:"install_id"`
+	InstallName string `json:"install_name,omitempty"`
+	App         string `json:"app"`
+	AppID       string `json:"app_id"`
+	Branch      string `json:"branch"`
 }
 
 // migrations[i] takes the schema from version i to i+1.
@@ -485,6 +507,22 @@ CREATE TABLE announcement_recipients (
   completed_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX announcement_recipients_by_announcement ON announcement_recipients(announcement_id, status);`,
+	// The picture the identity provider sent (GitHub's avatar, OIDC's
+	// picture claim), refreshed at each sign-in.
+	`ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT '';`,
+	// Who a deleted person was, so spend they ran up still names them.
+	`CREATE TABLE deleted_users (
+  id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  deleted_at INTEGER NOT NULL
+);`,
+	// Fix with Garth: the branch a session was cut from when not the
+	// default, the failure it was opened to fix (JSON), and whether the
+	// agent has been told.
+	`ALTER TABLE sessions ADD COLUMN base TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN fix TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN fix_prompted INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func Open(path string) (*Store, error) {

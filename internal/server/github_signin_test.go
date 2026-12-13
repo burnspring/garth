@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		w.Write([]byte(`{"access_token":"t1","token_type":"bearer"}`))
 	})
 	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"id": g.id, "login": g.login, "name": "Sofia R"})
+		json.NewEncoder(w).Encode(map[string]any{"id": g.id, "login": g.login, "name": "Sofia R", "avatar_url": "https://avatars.githubusercontent.com/u/" + strconv.FormatInt(g.id, 10)})
 	})
 	mux.HandleFunc("GET /user/emails", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]map[string]any{{"email": g.email, "primary": true, "verified": g.emailVerified}})
@@ -92,6 +93,9 @@ func TestGitHubSignInWaitsForApproval(t *testing.T) {
 	if landed.Query().Get("denied") != "pending" {
 		t.Fatalf("a newcomer landed on %s", landed)
 	}
+	if landed.Query().Get("via") != "github" {
+		t.Fatalf("no way back named: %s", landed)
+	}
 	u, err := h.st.UserByName(t.Context(), "sofia-r")
 	if err != nil || u.Status != store.StatusPending || u.Email != "sofia@example.com" {
 		t.Fatalf("waiting user = %+v, %v", u, err)
@@ -121,6 +125,16 @@ func TestGitHubSignInWaitsForApproval(t *testing.T) {
 	c.must(200, "GET", "/api/me", nil, &me)
 	if me.User.Username != "sofia-r" {
 		t.Fatalf("me = %+v", me)
+	}
+	// Her GitHub picture is where her avatar comes from; someone without
+	// one gets a 404 and their initials.
+	nr := &http.Client{Jar: c.c.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := nr.Get(h.http.URL + "/api/users/sofia-r/avatar")
+	if err != nil || resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "https://avatars.githubusercontent.com/u/4242" {
+		t.Fatalf("avatar: %v %v", resp, err)
+	}
+	if resp, _ := nr.Get(h.http.URL + "/api/users/root/avatar"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("no picture answered %d", resp.StatusCode)
 	}
 	// While it is the only way in, it can't be switched off.
 	root.must(400, "PUT", "/api/admin/sign-in/github", map[string]any{"enabled": false}, nil)

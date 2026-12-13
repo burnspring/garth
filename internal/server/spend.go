@@ -429,6 +429,7 @@ type sessionRow struct {
 	Branch       string  `json:"branch"`
 	Model        string  `json:"model"`
 	Started      string  `json:"started"`
+	Ended        string  `json:"ended,omitempty"`
 	Error        string  `json:"error,omitempty"`
 	State        string  `json:"state"`
 	Cost         float64 `json:"cost"`
@@ -470,6 +471,9 @@ func (s *Server) sessionRows(ctx context.Context, xs []store.Session, l labels, 
 		t, _ := s.store.Total(ctx, store.UsageFilter{SessionID: x.ID})
 		row := sessionRow{SessionID: x.ID, ProjectID: x.ProjectID, Project: l.of("project", x.ProjectID), Branch: x.Branch, Error: x.Error, Model: x.Model,
 			Started: x.CreatedAt.UTC().Format(time.RFC3339), State: x.State, Cost: t.Cost, InputTokens: t.Input + t.CacheRead + t.CacheWrite, OutputTokens: t.Output}
+		if x.EndedAt != nil {
+			row.Ended = x.EndedAt.UTC().Format(time.RFC3339)
+		}
 		if withUser {
 			row.Username = x.Username
 		}

@@ -5,12 +5,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 )
 
-const sessionCols = `s.id, s.project_id, s.user_id, u.username, s.branch, s.claim, s.token_sealed, s.sign_in, s.state, s.error, s.created_at, s.model, s.ended_at, s.last_activity, s.paused_at, s.pods, s.policy_project, s.policy_commit`
+const sessionCols = `s.id, s.project_id, s.user_id, u.username, s.branch, s.claim, s.token_sealed, s.sign_in, s.state, s.error, s.created_at, s.model, s.ended_at, s.last_activity, s.paused_at, s.pods, s.policy_project, s.policy_commit, s.base, s.fix, s.fix_prompted`
 
 // HashToken is what the sessions table keeps of a session token.
 func HashToken(token string) string {
@@ -22,7 +23,14 @@ func scanSession(sc scanner) (Session, error) {
 	var x Session
 	var created, last int64
 	var ended, paused sql.NullInt64
-	err := sc.Scan(&x.ID, &x.ProjectID, &x.UserID, &x.Username, &x.Branch, &x.Claim, &x.TokenSealed, &x.SignIn, &x.State, &x.Error, &created, &x.Model, &ended, &last, &paused, &x.Pods, &x.PolicyProject, &x.PolicyCommit)
+	var fix string
+	err := sc.Scan(&x.ID, &x.ProjectID, &x.UserID, &x.Username, &x.Branch, &x.Claim, &x.TokenSealed, &x.SignIn, &x.State, &x.Error, &created, &x.Model, &ended, &last, &paused, &x.Pods, &x.PolicyProject, &x.PolicyCommit, &x.Base, &fix, &x.FixPrompted)
+	if fix != "" {
+		var f SessionFix
+		if json.Unmarshal([]byte(fix), &f) == nil {
+			x.Fix = &f
+		}
+	}
 	if paused.Valid {
 		t := time.Unix(paused.Int64, 0)
 		x.PausedAt = &t
@@ -38,8 +46,41 @@ func scanSession(sc scanner) (Session, error) {
 
 func (s *Store) CreateSession(ctx context.Context, x Session) error {
 	now := s.now().Unix()
-	return s.exec(ctx, `INSERT INTO sessions (id, project_id, user_id, branch, claim, token, token_sealed, token_hashed, sign_in, state, created_at, model, last_activity, policy_project, policy_commit) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
-		x.ID, x.ProjectID, x.UserID, x.Branch, x.Claim, HashToken(x.Token), x.TokenSealed, x.SignIn, x.State, now, x.Model, now, x.PolicyProject, x.PolicyCommit)
+	fix, err := fixJSON(x.Fix)
+	if err != nil {
+		return err
+	}
+	return s.exec(ctx, `INSERT INTO sessions (id, project_id, user_id, branch, claim, token, token_sealed, token_hashed, sign_in, state, created_at, model, last_activity, policy_project, policy_commit, base, fix) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		x.ID, x.ProjectID, x.UserID, x.Branch, x.Claim, HashToken(x.Token), x.TokenSealed, x.SignIn, x.State, now, x.Model, now, x.PolicyProject, x.PolicyCommit, x.Base, fix)
+}
+
+func fixJSON(f *SessionFix) (string, error) {
+	if f == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(f)
+	return string(b), err
+}
+
+// SetSessionFix gives a live session a failure to fix, from a Fix with Garth
+// link that found it already running: the agent is told again.
+func (s *Store) SetSessionFix(ctx context.Context, id string, f SessionFix) error {
+	fix, err := fixJSON(&f)
+	if err != nil {
+		return err
+	}
+	return s.exec(ctx, `UPDATE sessions SET fix = ?, fix_prompted = 0 WHERE id = ?`, fix, id)
+}
+
+// ClaimFixPrompt marks the session's fix as told to the agent, and reports
+// whether this call did it: of two pods (or a reconnect) racing, one tells.
+func (s *Store) ClaimFixPrompt(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET fix_prompted = 1 WHERE id = ? AND fix != '' AND fix_prompted = 0`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 // HashSessionTokens converts sessions from before tokens were hashed: the

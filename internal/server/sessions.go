@@ -16,9 +16,19 @@ import (
 
 // startSession returns the caller's live session on the project, or claims a
 // pod for a new one. The pod comes up in the background; the page polls.
+//
+// A body with a fix (Fix with Garth, fix.go) starts the session from the
+// branch the app deploys from, fetched from the host first, and gives the
+// agent the failure as its first message; a live session is given the
+// failure instead, its branch left where it is.
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.User) {
 	p, ok := s.project(w, r, u)
 	if !ok {
+		return
+	}
+	var in fixRequest
+	if err := decodeOptional(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "bad request: "+err.Error())
 		return
 	}
 	if p.Role == store.RoleViewer {
@@ -28,6 +38,23 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.Us
 	if p.ArchivedAt != nil {
 		fail(w, http.StatusConflict, "this project is archived; its owner can unarchive it to work on it again")
 		return
+	}
+	var fix *store.SessionFix
+	if in.Fix != "" {
+		f, why := s.sessionFix(r.Context(), in)
+		if why != "" {
+			fail(w, http.StatusBadRequest, why)
+			return
+		}
+		if p.UpstreamURL == "" {
+			fail(w, http.StatusConflict, "Fix with Garth ships to the branch the app deploys from, and this project doesn’t follow a repository on a git host")
+			return
+		}
+		if err := s.fetchDeployBranch(r.Context(), p, u.ID, f.Branch); err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		fix = &f
 	}
 	// One start at a time per person and project: two at once would each
 	// find no live session and make one.
@@ -42,6 +69,18 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.Us
 		}
 	}
 	if x, err := s.store.ActiveSession(r.Context(), p.ID, u.ID); err == nil {
+		if fix != nil {
+			if err := s.store.SetSessionFix(r.Context(), x.ID, *fix); err != nil {
+				internal(w, err)
+				return
+			}
+			x.Fix, x.FixPrompted = fix, false
+			s.useToftInstall(x.ID, fix.InstallID)
+			s.audit(r, u, "session.fix", p.Name, fix.App+": "+fix.Kind+":"+fix.ID+" (into "+x.Branch+")")
+			if h := s.liveHub(x.ID); h != nil && h.isReady() {
+				go s.promptFix(h)
+			}
+		}
 		if x.State == store.SessionPaused {
 			if why := s.sessionRefusal(r.Context(), u, p); why != "" {
 				fail(w, http.StatusForbidden, why)
@@ -77,6 +116,10 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.Us
 		Token: tok, TokenSealed: sealed, SignIn: loginOf(r).Method,
 		State: store.SessionStarting, CreatedAt: time.Now(),
 		PolicyProject: polProject, PolicyCommit: polCommit,
+		Fix: fix,
+	}
+	if fix != nil {
+		x.Base = fix.Branch
 	}
 	if err := s.store.CreateSession(r.Context(), x); err != nil {
 		internal(w, err)
@@ -85,6 +128,10 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u store.Us
 	detail := x.Branch
 	if polCommit != "" {
 		detail += "; org policy " + short(polCommit)
+	}
+	if fix != nil {
+		detail += "; fix " + fix.App + " " + fix.Kind + ":" + fix.ID + " from " + fix.Branch
+		s.useToftInstall(x.ID, fix.InstallID)
 	}
 	s.audit(r, u, "session.start", p.Name, detail)
 	go s.bringUp(x)

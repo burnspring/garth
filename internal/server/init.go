@@ -208,7 +208,7 @@ func (s *Server) initFor(ctx context.Context, x store.Session) (initMsg, error) 
 	m := initMsg{
 		Type: "init", Token: tok, SessionID: x.ID, ProjectID: p.ID,
 		RepoURL: fmt.Sprintf("%s/git/%s.git", s.cfg.PodURL, p.ID),
-		Branch:  x.Branch, Base: p.DefaultBranch,
+		Branch:  x.Branch, Base: firstNonEmpty(x.Base, p.DefaultBranch),
 		GitName: u.CommitName(), GitEmail: u.CommitEmail(),
 		Model: s.modelFor(ctx, u, p.DefaultModel), Gateway: s.cfg.PodURL + "/bedrock",
 		PersonalInstructions: u.PersonalInstructions,

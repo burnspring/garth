@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/burnspring/garth/internal/gitsvc"
 	"github.com/burnspring/garth/internal/store"
 )
 
@@ -143,13 +144,16 @@ func (s *Server) removeToftApp(w http.ResponseWriter, r *http.Request, u store.U
 }
 
 // openFromToft answers what /open/toft should offer for a link from a Toft
-// app. It changes nothing.
+// app. It changes nothing. A Fix with Garth link adds fix and branch: the
+// answer names the failure, and says when the project found can't take a fix.
 func (s *Server) openFromToft(w http.ResponseWriter, r *http.Request, u store.User) {
 	var in struct {
-		Toft  string `json:"toft"`
-		App   string `json:"app"`
-		AppID string `json:"app_id"`
-		Repo  string `json:"repo"`
+		Toft   string `json:"toft"`
+		App    string `json:"app"`
+		AppID  string `json:"app_id"`
+		Repo   string `json:"repo"`
+		Fix    string `json:"fix"`
+		Branch string `json:"branch"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -179,6 +183,16 @@ func (s *Server) openFromToft(w http.ResponseWriter, r *http.Request, u store.Us
 		ImportRefusal string `json:"import_refusal,omitempty"`
 		// Hidden is an app linked to a project the person can't open.
 		Hidden bool `json:"hidden,omitempty"`
+		// Fix is the failure a Fix with Garth link names, and Branch the
+		// branch the app deploys from; FixRefusal is why the project found
+		// can't take it.
+		Fix *struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+			What string `json:"what"`
+		} `json:"fix,omitempty"`
+		Branch     string `json:"branch,omitempty"`
+		FixRefusal string `json:"fix_refusal,omitempty"`
 	}
 	origin := originOf(in.Toft)
 	found := false
@@ -202,13 +216,36 @@ func (s *Server) openFromToft(w http.ResponseWriter, r *http.Request, u store.Us
 		return
 	}
 	out.Repo = cleanRepo(in.Repo)
+	if in.Fix != "" || in.Branch != "" {
+		kind, id, ok := parseFix(in.Fix)
+		if !ok {
+			fail(w, http.StatusBadRequest, "the link doesn’t name a failure Garth can open")
+			return
+		}
+		if !gitsvc.ValidRef(in.Branch) {
+			fail(w, http.StatusBadRequest, "the link doesn’t name the branch the app deploys from")
+			return
+		}
+		if out.AppID == "" {
+			fail(w, http.StatusBadRequest, "the link doesn’t name a Toft app")
+			return
+		}
+		out.Fix = &struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+			What string `json:"what"`
+		}{kind, id, fixWhat(store.SessionFix{Kind: kind, ID: id})}
+		out.Branch = in.Branch
+	}
 	out.Match = "none"
+	var matched store.Project
 	ref := func(p store.Project) *projectRef {
 		return &projectRef{ID: p.ID, Name: p.Name, Role: p.Role, CanManage: canManage(p, u)}
 	}
 	if id, err := s.store.ToftAppProject(r.Context(), out.Install.ID, out.AppID, out.App); err == nil {
 		if p, err := s.store.ProjectFor(r.Context(), id, u.ID); err == nil {
 			out.Match, out.Project = "linked", ref(p)
+			matched = p
 		} else {
 			out.Hidden = true
 		}
@@ -218,10 +255,15 @@ func (s *Server) openFromToft(w http.ResponseWriter, r *http.Request, u store.Us
 			for _, p := range ps {
 				if want != "" && strings.EqualFold(repoPath(p.UpstreamURL), want) {
 					out.Match, out.Project = "repo", ref(p)
+					matched = p
 					break
 				}
 			}
 		}
+	}
+	// A fix ships to the host's branch: a project Garth hosts itself has none.
+	if out.Fix != nil && out.Project != nil && matched.UpstreamURL == "" {
+		out.FixRefusal = "“" + matched.Name + "” doesn’t follow a repository on a git host, so a fix can’t ship from it to the branch the app deploys from"
 	}
 	if out.Match == "none" && !out.Hidden {
 		switch {

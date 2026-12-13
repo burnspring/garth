@@ -152,7 +152,7 @@ func (s *Store) Total(ctx context.Context, f UsageFilter) (Agg, error) {
 // a project's spend is split by.
 func (s *Store) UsageUsers(ctx context.Context, f UsageFilter) (map[int64]string, error) {
 	where, args := f.where()
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT u.id, u.username FROM usage JOIN users u ON u.id = usage.user_id WHERE `+where, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT u.id, u.username FROM usage JOIN (SELECT id, username FROM users UNION ALL SELECT id, username FROM deleted_users) u ON u.id = usage.user_id WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}

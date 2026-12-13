@@ -68,6 +68,23 @@ export interface Session {
   state: SessionState;
   error?: string;
   created_at: string;
+  /** When it stopped or failed; absent while it is going. */
+  ended_at?: string;
+  /** The branch it was cut from, when not the project's default. */
+  base?: string;
+  /** The Toft failure it was opened to fix (Fix with Garth), by id. */
+  fix?: SessionFix;
+}
+
+/** A failure on a Toft app, and where Ship takes its fix. */
+export interface SessionFix {
+  kind: "deploy" | "run" | "event";
+  id: string;
+  install_id: string;
+  install_name?: string;
+  app: string;
+  app_id: string;
+  branch: string;
 }
 
 export interface Commit {
@@ -153,6 +170,8 @@ export interface UsageSessionRow {
   branch: string;
   model: string;
   started: string;
+  /** When it stopped or failed; absent while it is going. */
+  ended?: string;
   error?: string;
   state: SessionState;
   cost: number;
@@ -897,6 +916,39 @@ export interface OpenFromToft {
   import_refusal?: string;
   /** Linked to a project the person can't open. */
   hidden?: boolean;
+  /** The failure a Fix with Garth link names, by id, and the branch the app
+   *  deploys from. */
+  fix?: { kind: "deploy" | "run" | "event"; id: string; what: string };
+  branch?: string;
+  /** Why the project found can't take a fix (it follows no git host). */
+  fix_refusal?: string;
+}
+
+/** Where a fix session's Ship has got to; state "" before the first. */
+export interface ShipState {
+  state: "" | "pushing" | "deploying" | "rerunning" | "shipped" | "failed" | "rolling_back" | "rolled_back";
+  message?: string;
+  commit: string;
+  branch: string;
+  app: string;
+  /** The commit is on the host's branch, whatever followed. */
+  pushed: boolean;
+  deployment?: string;
+  /** What was serving before; Roll back returns to it. */
+  prior?: string;
+  rerun?: string;
+  rerun_status?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+/** What the landing posts to start a session for a fix. */
+export interface FixStart {
+  fix: string;
+  branch: string;
+  install_id: string;
+  app: string;
+  app_id: string;
 }
 
 export interface ToftInstall {

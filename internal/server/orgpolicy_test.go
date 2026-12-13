@@ -30,6 +30,21 @@ func TestOrgPolicy(t *testing.T) {
 	if pr.Project.Role != store.RoleViewer {
 		t.Fatalf("dana's role = %q", pr.Project.Role)
 	}
+	// ...but it isn't in her projects: it's not one she works in. Its owner
+	// still has it listed.
+	listed := func(c *client) bool {
+		var ps []projectOut
+		c.must(200, "GET", "/api/projects", nil, &ps)
+		for _, p := range ps {
+			if p.ID == pol {
+				return true
+			}
+		}
+		return false
+	}
+	if listed(dana) || !listed(root) {
+		t.Fatalf("listed for dana %v, for its owner %v", listed(dana), listed(root))
+	}
 	root.must(409, "POST", "/api/projects/"+pol+"/archive", nil, nil)
 	root.must(409, "DELETE", "/api/projects/"+pol, nil, nil)
 	root.must(400, "PATCH", "/api/projects/"+pol+"/settings", map[string]any{"owner_merges_instructions": false}, nil)

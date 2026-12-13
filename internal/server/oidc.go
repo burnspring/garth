@@ -228,7 +228,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := idt.Issuer + "|" + idt.Subject
 	verified, said := claims["email_verified"].(bool)
-	in := store.SignIn{DisplayName: claimString(claims, "name"), Email: claimString(claims, "email"), EmailVerified: verified}
+	in := store.SignIn{DisplayName: claimString(claims, "name"), Email: claimString(claims, "email"), EmailVerified: verified, AvatarURL: claimString(claims, "picture")}
 	// The address Garth matches people by (an administrator named by email,
 	// a name that already carries one, an invitation): the provider's, unless
 	// it says outright that it hasn't verified it. Providers that never send
@@ -268,7 +268,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		// Not an address to let anyone in by, or to match an invitation.
 		in.Email = ""
 	}
-	u, ok := s.admitOIDC(w, r, in)
+	u, ok := s.admitOIDC(w, r, in, "oidc")
 	if !ok {
 		return
 	}
@@ -340,7 +340,10 @@ func (s *Server) reserved(ctx context.Context, name, email string) bool {
 
 // admitOIDC is admit for a browser on a redirect: a refusal goes back to
 // the sign-in page with the reason, not as JSON.
-func (s *Server) admitOIDC(w http.ResponseWriter, r *http.Request, in store.SignIn) (store.User, bool) {
+//
+// via is how they signed in ("oidc", "github"), so the page can offer the
+// same way back in once they're approved.
+func (s *Server) admitOIDC(w http.ResponseWriter, r *http.Request, in store.SignIn, via string) (store.User, bool) {
 	rec := &captureWriter{header: http.Header{}}
 	u, ok := s.admit(rec, r, in)
 	if ok {
@@ -352,7 +355,7 @@ func (s *Server) admitOIDC(w http.ResponseWriter, r *http.Request, in store.Sign
 	}
 	_ = json.Unmarshal(rec.body, &body)
 	if body.Denied != "" {
-		http.Redirect(w, r, "/login?denied="+body.Denied, http.StatusFound)
+		http.Redirect(w, r, "/login?denied="+body.Denied+"&via="+url.QueryEscape(via), http.StatusFound)
 	} else {
 		http.Redirect(w, r, "/login?sso_error="+url.QueryEscape(firstNonEmpty(body.Error, "the sign-in failed")), http.StatusFound)
 	}

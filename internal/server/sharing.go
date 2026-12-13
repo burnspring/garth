@@ -107,6 +107,26 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, u store.U
 	if !ok {
 		return
 	}
+	s.removeProject(w, r, u, p)
+}
+
+// adminDeleteProject is an administrator deleting anyone's project, from
+// Admin → Projects, whether or not they can open it.
+func (s *Server) adminDeleteProject(w http.ResponseWriter, r *http.Request, u store.User) {
+	p, err := s.store.Project(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusNotFound, "no such project")
+		return
+	} else if err != nil {
+		internal(w, err)
+		return
+	}
+	s.removeProject(w, r, u, p)
+}
+
+// removeProject deletes a project for whoever may: its sessions stop, its
+// Toft links go, then the project and its repository.
+func (s *Server) removeProject(w http.ResponseWriter, r *http.Request, u store.User, p store.Project) {
 	if s.isPolicyProject(r.Context(), p.ID) {
 		fail(w, http.StatusConflict, "this is the org policy project; pick another or clear it under Admin → Settings first")
 		return

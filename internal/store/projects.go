@@ -141,6 +141,17 @@ const roleExpr = `CASE
     THEN 'viewer'
 END`
 
+// implicitPolicyRead is whether a viewer's only way to the project is its
+// being the org policy project.
+const implicitPolicyRead = `(p.id = (SELECT json_extract(st.value, '$') FROM settings st WHERE st.key = 'org_policy_project')
+  AND NOT (p.owner_group_id IS NULL AND p.owner_id = :uid)
+  AND NOT EXISTS (SELECT 1 FROM members m WHERE m.project_id = p.id AND m.user_id = :uid AND (m.expires_at IS NULL OR m.expires_at > :now))
+  AND NOT EXISTS (SELECT 1 FROM project_groups pg JOIN group_members gm ON gm.group_id = pg.group_id
+                  WHERE pg.project_id = p.id AND gm.user_id = :uid AND (pg.expires_at IS NULL OR pg.expires_at > :now))
+  AND NOT (p.owner_group_id IS NOT NULL AND EXISTS (SELECT 1 FROM group_members og WHERE og.group_id = p.owner_group_id AND og.user_id = :uid))
+  AND NOT (p.owner_group_id IS NOT NULL AND EXISTS (SELECT 1 FROM groups owg WHERE owg.id = p.owner_group_id AND owg.org_wide = 1)
+           AND EXISTS (SELECT 1 FROM users au WHERE au.id = :uid AND au.admin = 1)))`
+
 const projectCols = `p.id, p.name, p.owner_id, COALESCE(g.name, u.username), p.upstream_url, p.default_branch, p.created_at,
   EXISTS (SELECT 1 FROM members m2 WHERE m2.project_id = p.id AND (m2.expires_at IS NULL OR m2.expires_at > :now))
     OR EXISTS (SELECT 1 FROM project_groups pg2 WHERE pg2.project_id = p.id AND (pg2.expires_at IS NULL OR pg2.expires_at > :now))
@@ -183,8 +194,13 @@ func scanProjectBare(sc scanner) (Project, error) { return scanProject(sc, false
 func (s *Store) nowArg() sql.NamedArg { return sql.Named("now", s.now().Unix()) }
 
 // ProjectsFor lists every project the user can reach, with their role.
+//
+// The org policy project is readable by everyone signed in, so anyone can
+// look at the baseline their sessions follow (the session's Instructions
+// panel links to it), but it is listed only for those it is shared with or
+// who own it: for everyone else it isn't a project they work in.
 func (s *Store) ProjectsFor(ctx context.Context, userID int64) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT * FROM (SELECT `+projectCols+`, `+roleExpr+` AS role `+projectFrom+`) WHERE role IS NOT NULL ORDER BY name COLLATE NOCASE`,
+	rows, err := s.db.QueryContext(ctx, `SELECT * FROM (SELECT `+projectCols+`, `+roleExpr+` AS role `+projectFrom+` WHERE NOT `+implicitPolicyRead+`) WHERE role IS NOT NULL ORDER BY name COLLATE NOCASE`,
 		sql.Named("uid", userID), s.nowArg())
 	return collect(rows, err, scanProjectRole)
 }

@@ -417,3 +417,51 @@ func TestNoPlainGetOfObjects(t *testing.T) {
 		}
 	}
 }
+
+// Ship's push: a commit onto a named branch, fast-forward only.
+func TestPushUpstreamTo(t *testing.T) {
+	ctx := context.Background()
+	s, w := newRepo(t)
+	up := httpsUpstream(t)
+	out, err := (&egress.Proxy{AllowPrivate: true}).ListenOutbound()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	rm := Remote{Proxy: out.URL}
+	// The upstream's main, as the session's branch starts from it.
+	if err := s.FetchUpstream(ctx, "abc", up, []string{"+refs/heads/main:refs/heads/deployed"}, rm); err != nil {
+		t.Fatal(err)
+	}
+	git(t, w, "fetch", "-q", "origin", "deployed")
+	git(t, w, "checkout", "-q", "-b", "session/a/1", "FETCH_HEAD")
+	commitFile(t, w, "fix.txt", "fixed\n", "fix")
+	git(t, w, "push", "-q", "origin", "HEAD:refs/heads/session/a/1")
+	head := s.BranchHead(ctx, "abc", "session/a/1")
+	if err := s.PushUpstreamTo(ctx, "abc", up, head, "main", rm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Import(ctx, "copy", up, rm); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.BranchHead(ctx, "copy", "main"); got != head {
+		t.Fatalf("upstream main = %q, want the session's head %q", got, head)
+	}
+	// A head that isn't ahead of the branch is refused, not forced.
+	git(t, w, "checkout", "-q", "-b", "other", "FETCH_HEAD")
+	commitFile(t, w, "other.txt", "x\n", "other")
+	git(t, w, "push", "-q", "origin", "HEAD:refs/heads/other")
+	other := s.BranchHead(ctx, "abc", "other")
+	err = s.PushUpstreamTo(ctx, "abc", up, other, "main", rm)
+	if !IsNonFastForward(err) {
+		t.Fatalf("a push behind the branch: %v", err)
+	}
+	if !s.IsAncestor(ctx, "abc", s.BranchHead(ctx, "abc", "deployed"), head) || s.IsAncestor(ctx, "abc", head, other) {
+		t.Fatal("IsAncestor")
+	}
+	for _, bad := range [][2]string{{"HEAD", "main"}, {head, "-x"}} {
+		if err := s.PushUpstreamTo(ctx, "abc", up, bad[0], bad[1], rm); err != ErrBadRef {
+			t.Errorf("push %v: %v", bad, err)
+		}
+	}
+}

@@ -138,6 +138,7 @@ func (s *Server) githubLogin(w http.ResponseWriter, r *http.Request) {
 type githubProfile struct {
 	ID            int64
 	Login, Name   string
+	AvatarURL     string
 	Email         string
 	EmailVerified bool
 }
@@ -157,9 +158,10 @@ func githubWho(ctx context.Context, c *http.Client) (githubProfile, error) {
 		return json.NewDecoder(resp.Body).Decode(out)
 	}
 	var u struct {
-		ID    int64  `json:"id"`
-		Login string `json:"login"`
-		Name  string `json:"name"`
+		ID        int64  `json:"id"`
+		Login     string `json:"login"`
+		Name      string `json:"name"`
+		AvatarURL string `json:"avatar_url"`
 	}
 	if err := get("/user", &u); err != nil {
 		return githubProfile{}, err
@@ -167,7 +169,7 @@ func githubWho(ctx context.Context, c *http.Client) (githubProfile, error) {
 	if u.ID == 0 || u.Login == "" {
 		return githubProfile{}, errors.New("GitHub named no user")
 	}
-	p := githubProfile{ID: u.ID, Login: u.Login, Name: u.Name}
+	p := githubProfile{ID: u.ID, Login: u.Login, Name: u.Name, AvatarURL: u.AvatarURL}
 	// Only /user/emails says whether an address is verified, and a private
 	// primary address is only there.
 	var emails []struct {
@@ -232,7 +234,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 	if p.EmailVerified {
 		matchEmail = p.Email
 	}
-	in := store.SignIn{DisplayName: firstNonEmpty(p.Name, p.Login), Email: matchEmail, EmailVerified: p.EmailVerified}
+	in := store.SignIn{DisplayName: firstNonEmpty(p.Name, p.Login), Email: matchEmail, EmailVerified: p.EmailVerified, AvatarURL: p.AvatarURL}
 	firstSignInMu.Lock()
 	defer firstSignInMu.Unlock()
 	if u, err := s.store.UserBySubject(ctx, sub); err == nil {
@@ -241,7 +243,7 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	u, ok := s.admitOIDC(w, r, in)
+	u, ok := s.admitOIDC(w, r, in, "github")
 	if !ok {
 		s.bindPending(ctx, in.Username, sub)
 		return

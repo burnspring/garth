@@ -1,4 +1,4 @@
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -24,6 +24,9 @@ import { statColumns } from "@/lib/fact-grid";
 import { formatDateTime } from "@/lib/time";
 import { budgetTone } from "@/lib/budget";
 import { SaveBar } from "@/components/save-bar";
+import { Notice } from "@/components/notice";
+import { Button } from "@/components/ui/button";
+import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 
 const ROLE = { owner: "Owner", editor: "Has access", viewer: "Has access", group: "Their group owns it" } as const;
 
@@ -113,6 +116,7 @@ export function AdminPersonPage() {
             description="Set by administrators. Their own value of a cost-allocation tag comes before their groups’."
             onSave={(next) => api.setUserTags(u.username, next).then(() => { qc.invalidateQueries({ queryKey: ["admin-user", name] }); qc.invalidateQueries({ queryKey: ["admin-tags"] }); })}
           />
+          <DeletePersonSection username={u.username} owned={u.projects.filter((p) => p.role === "owner").map((p) => p.name)} />
           <Section title="Groups">
             {u.groups.length === 0 ? <EmptyState title="In no groups" /> : (
               <ul className="divide-y divide-border/60">
@@ -125,6 +129,41 @@ export function AdminPersonPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Deleting a person, for an administrator. Someone who owns projects of their
+ * own keeps them until those are deleted or transferred; the server refuses
+ * anyway, so the button isn't offered.
+ */
+function DeletePersonSection({ username, owned }: { username: string; owned: string[] }) {
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const del = useMutation({
+    mutationFn: () => api.adminDeleteUser(username),
+    onSuccess: () => { toast.success(`Deleted “${username}”`); qc.invalidateQueries({ queryKey: ["admin-users"] }); navigate("/admin/people"); },
+    onError: (e) => toast.error(`Couldn’t delete “${username}”: ${(e as Error).message}`),
+  });
+  if (me.data?.user.username === username || username === "admin") return null;
+  return (
+    <Section title="Delete person" className="border-destructive/40">
+      <div className="space-y-3 p-4">
+        {owned.length > 0 ? (
+          <Notice tone="neutral" title="They own projects">
+            Delete or transfer {owned.length === 1 ? `“${owned[0]}”` : `their ${owned.length} projects`} first. A project’s owner moves it on its Settings.
+          </Notice>
+        ) : (
+          <p className="text-xs text-muted-foreground">Their live sessions end and they’re signed out. Their sessions, sign-ins and shares go; their spend stays in the reports under their name.</p>
+        )}
+        <Button variant="destructive" disabled={owned.length > 0} onClick={() => setOpen(true)}>Delete person…</Button>
+      </div>
+      <DeleteConfirmDialog open={open} onClose={() => setOpen(false)} title={`Delete “${username}”?`}
+        description="This can’t be undone. If they sign in again later, they arrive as someone new, by your Who can join rule."
+        phrase={username} action="Delete person" pending={del.isPending} onConfirm={() => del.mutate()} />
+    </Section>
   );
 }
 

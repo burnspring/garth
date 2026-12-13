@@ -126,10 +126,12 @@ if __name__ == "__main__":
 }
 `, slug)
 		files["server.js"] = `// A small Express API and the page that calls it, for Toft.
-// Toft runs ` + "`npm start`" + ` with PORT set and serves it under /apps/<name>,
-// so the page uses relative links.
+// Toft runs ` + "`npm start`" + ` with PORT set and serves it under BASE_PATH
+// (/apps/<name>), stripping that prefix before a request arrives: routes are
+// written without it, and links and fetches in the page carry it.
 import express from "express";
 
+const base = process.env.BASE_PATH ?? "";
 const app = express();
 app.use(express.json());
 
@@ -137,7 +139,7 @@ app.get("/", (_req, res) => {
   res.type("html").send(` + "`" + `<!doctype html><meta charset="utf-8"><title>` + page + `</title>
 <body style="font-family: system-ui; margin: 3rem auto; max-width: 40rem">
 <h1>` + page + `</h1><p id="out">Loading…</p>
-<script>fetch("api/hello").then(r => r.json()).then(j => out.textContent = j.message)</script></body>` + "`" + `);
+<script>fetch(${JSON.stringify(base + "/api/hello")}).then(r => r.json()).then(j => out.textContent = j.message)</script></body>` + "`" + `);
 });
 
 app.get("/api/hello", (_req, res) => res.json({ message: "It works. Edit server.js and deploy again." }));
@@ -149,25 +151,28 @@ app.listen(port, () => console.log("listening on " + port));
 	case "go":
 		files["go.mod"] = fmt.Sprintf("module %s\n\ngo 1.24\n", slug)
 		files["main.go"] = `// A small Go web service for Toft, standard library only. Toft builds it
-// with go build and runs the binary with PORT set, under /apps/<name>, so
-// links are relative.
+// with go build and runs the binary with PORT set, under BASE_PATH
+// (/apps/<name>), stripping that prefix before a request arrives: routes are
+// written without it, and links in the page carry it.
 package main
 
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"os"
 )
 
 func main() {
+	base := html.EscapeString(os.Getenv("BASE_PATH"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, ` + "`" + `<!doctype html><meta charset="utf-8"><title>` + page + `</title>
 <body style="font-family: system-ui; margin: 3rem auto; max-width: 40rem">
-<h1>` + page + `</h1><p>It works. Edit main.go and deploy again.</p><p><a href="healthz">Health</a></p></body>` + "`" + `)
+<h1>` + page + `</h1><p>It works. Edit main.go and deploy again.</p><p><a href="` + "`" + `+base+` + "`" + `/healthz">Health</a></p></body>` + "`" + `)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})

@@ -301,6 +301,8 @@ func (h *hub) fromPod(data []byte) {
 	if keep(m.Type) {
 		if m.Type == "status" && strings.HasPrefix(m.Text, "Ready") {
 			h.readyMsg, h.readyAt = data, h.dropped+len(h.history)
+			// A fix the agent hasn't been told about yet (fix.go).
+			go h.s.promptFix(h)
 		}
 		h.history = append(h.history, data)
 		h.histSize += len(data)

@@ -31,6 +31,7 @@ export function LoginPage() {
   const to = redirect && redirect.startsWith("/") && !redirect.startsWith("//") ? redirect : "/";
 
   const denied = params.get("denied") as "pending" | "refused" | "suspended" | null;
+  const via = params.get("via");
   const methods = useQuery({ queryKey: ["sign-in-methods"], queryFn: api.signInMethods });
   const ssoError = params.get("sso_error");
   if (me && !denied) return <Navigate to={to} replace />;
@@ -75,7 +76,12 @@ export function LoginPage() {
           )}
           {denied === "pending" || denied === "suspended" ? (
             <div className="flex gap-2">
-              <Button variant="outline" onClick={() => location.reload()}>Check again</Button>
+              {/* Signing in again is the check: an approved person goes straight in. */}
+              {via === "github" || via === "oidc" ? (
+                <a href={`${via === "github" ? "/auth/github/login" : "/auth/login"}?redirect=${encodeURIComponent(to)}`} className={buttonVariants({ variant: "outline" })}>Sign in again</a>
+              ) : (
+                <Button variant="outline" onClick={() => navigate("/login", { replace: true })}>Sign in again</Button>
+              )}
               <Button variant="ghost" onClick={() => navigate("/login", { replace: true })}>Sign in as someone else</Button>
             </div>
           ) : (

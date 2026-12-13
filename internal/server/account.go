@@ -269,3 +269,20 @@ func (s *Server) revokeOtherSignIns(w http.ResponseWriter, r *http.Request, u st
 	s.audit(r, u, "user.sign_out_others", u.Username, "")
 	s.listSignIns(w, r, u)
 }
+
+// userAvatar sends the browser to a person's picture from their identity
+// provider, or answers 404 so the page draws their initials. Every place a
+// person is drawn knows their name, so this is the one way to a picture.
+func (s *Server) userAvatar(w http.ResponseWriter, r *http.Request, u store.User) {
+	pic, err := s.store.AvatarURL(r.Context(), r.PathValue("name"))
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if !strings.HasPrefix(pic, "https://") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	http.Redirect(w, r, pic, http.StatusFound)
+}

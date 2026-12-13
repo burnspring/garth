@@ -31,9 +31,12 @@ export function UserAvatar({
   className?: string;
 }) {
   const hue = accentHue(login || name || "");
+  // The picture from their identity provider (GitHub's avatar), when Garth
+  // has one; the endpoint answers 404 otherwise and the initials stay.
+  const src = avatarUrl || (login ? `/api/users/${encodeURIComponent(login)}/avatar` : undefined);
   return (
     <Avatar className={cn("shrink-0", sizes[size][0], className)}>
-      {avatarUrl ? <AvatarImage src={avatarUrl} /> : null}
+      {src ? <AvatarImage src={src} alt="" /> : null}
       <AvatarFallback
         className={cn("font-medium", sizes[size][1])}
         style={{ backgroundColor: `oklch(0.94 0.045 ${hue})`, color: `oklch(0.45 0.16 ${hue})` }}

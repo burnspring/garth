@@ -2,6 +2,7 @@
 // contract with the control plane.
 
 import type {
+  FixStart, ShipState,
   GitHubSignIn, AnnouncementEmail, AnnouncementRecipient, AnnouncementEstimate, AnnouncementAudience,
   WarmPool,
   UsageSessionRow,
@@ -119,7 +120,9 @@ export const api = {
   putMembers: (id: string, members: Member[]) =>
     request<Member[]>("PUT", `/api/projects/${id}/members`, members.map(({ username, role, expires_at }) => ({ username, role, expires_at }))),
   setFavorite: (id: string, on: boolean) => request<{ favorite: boolean }>(on ? "PUT" : "DELETE", `/api/me/favorites/${id}`),
-  startSession: (projectId: string) => request<Session>("POST", `/api/projects/${projectId}/sessions`),
+  /** With a fix (Fix with Garth), the session starts from the branch the app
+   *  deploys from and the agent is told the failure; a live one is told it. */
+  startSession: (projectId: string, fix?: FixStart) => request<Session>("POST", `/api/projects/${projectId}/sessions`, fix),
 
   getSession: (id: string) => request<SessionDetail>("GET", `/api/sessions/${id}`),
   notify: () => request<NotifySettings>("GET", "/api/admin/notifications"),
@@ -167,6 +170,10 @@ export const api = {
   /** AGENTS.md, memory/ and .pi/ files the branch changes against the default branch, as of commit `head`. */
   /** What the session's agent follows: the org baseline it runs under, and whether personal instructions apply. */
   sessionInstructions: (id: string) => request<SessionInstructions>("GET", `/api/sessions/${id}/instructions`),
+  /** Fix with Garth: push the session onto the app's deploy branch and redeploy it. */
+  getShip: (id: string) => request<ShipState>("GET", `/api/sessions/${id}/ship`),
+  ship: (id: string) => request<ShipState>("POST", `/api/sessions/${id}/ship`),
+  rollbackShip: (id: string) => request<ShipState>("POST", `/api/sessions/${id}/ship/rollback`),
   instructionChanges: (id: string) => request<{ head: string; changes: InstructionChange[] }>("GET", `/api/sessions/${id}/instruction-changes`),
   /** The session preview's address: a link that carries its own access, since the page can't use the sign-in cookie. */
   previewBase: (id: string) => request<{ base: string }>("GET", `/api/sessions/${id}/preview`),
@@ -277,6 +284,8 @@ export const api = {
   /** GET /api/admin/users/{name} */
   /** What a Toft administrator enters to trust Garth as an issuer. */
   toftIssuer: () => request<{ issuer: string; enabled: boolean; subject_claim: string; discovery: string }>("GET", "/api/admin/toft/issuer"),
+  adminDeleteUser: (name: string) => request<void>("DELETE", `/api/admin/users/${encodeURIComponent(name)}`),
+  adminDeleteProject: (id: string) => request<void>("DELETE", `/api/admin/projects/${id}`),
   adminUser: (name: string) => request<AdminUserDetail>("GET", `/api/admin/users/${encodeURIComponent(name)}`),
   /** The client secret is write-only. */
   oidc: () => request<OidcConfig>("GET", "/api/admin/sign-in/oidc"),
@@ -302,7 +311,7 @@ export const api = {
   unlinkToftApp: (projectId: string, install_id: string, app: string) =>
     request<ToftAppLink[]>("DELETE", `/api/projects/${projectId}/toft-apps/${encodeURIComponent(install_id)}/${encodeURIComponent(app)}`),
   /** Changes nothing: what a link from a Toft app can open. */
-  openFromToft: (q: { toft: string; app: string; app_id?: string; repo?: string }) => request<OpenFromToft>("POST", "/api/open/toft", q),
+  openFromToft: (q: { toft: string; app: string; app_id?: string; repo?: string; fix?: string; branch?: string }) => request<OpenFromToft>("POST", "/api/open/toft", q),
   toftInstalls: () => request<ToftInstall[]>("GET", "/api/toft"),
   addToftInstall: (name: string, url: string) => request<ToftInstall[]>("POST", "/api/admin/toft", { name, url }),
   updateToftInstall: (id: string, p: { name?: string; url?: string; is_default?: boolean }) => request<ToftInstall[]>("PATCH", `/api/admin/toft/${id}`, p),

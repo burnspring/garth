@@ -88,6 +88,9 @@ type SignIn struct {
 	// EmailVerified is the identity provider's email_verified claim.
 	EmailVerified bool
 	Admin         *bool // set by the identity provider's admin group; nil leaves it
+	// AvatarURL is the provider's picture of them, an https address; empty
+	// leaves the one kept.
+	AvatarURL string
 }
 
 // UpsertUser returns the user with this name, creating it on first sign-in.
@@ -116,6 +119,11 @@ func (s *Store) SignInUser(ctx context.Context, in SignIn, newStatus string) (Us
 	}
 	if in.EmailVerified && in.Email != "" {
 		if err := s.exec(ctx, `UPDATE users SET email_verified = 1 WHERE username = ? AND email = ? COLLATE NOCASE`, in.Username, in.Email); err != nil {
+			return User{}, err
+		}
+	}
+	if strings.HasPrefix(in.AvatarURL, "https://") && len(in.AvatarURL) < 2000 {
+		if err := s.exec(ctx, `UPDATE users SET avatar_url = ? WHERE username = ?`, in.AvatarURL, in.Username); err != nil {
 			return User{}, err
 		}
 	}
@@ -443,4 +451,77 @@ func (s *Store) BindSubject(ctx context.Context, username, sub string) error {
 // SetEmailVerified records that an administrator vouches for a person's email.
 func (s *Store) SetEmailVerified(ctx context.Context, id int64, on bool) error {
 	return s.exec(ctx, `UPDATE users SET email_verified = ? WHERE id = ?`, on, id)
+}
+
+// AvatarURL is the picture kept for a person, "" when there is none.
+func (s *Store) AvatarURL(ctx context.Context, username string) (string, error) {
+	var u string
+	err := s.db.QueryRowContext(ctx, `SELECT avatar_url FROM users WHERE username = ?`, username).Scan(&u)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return u, err
+}
+
+// ErrOwnsProjects is a person who still owns projects of their own: they
+// are deleted or transferred first.
+var ErrOwnsProjects = errors.New("they still own projects")
+
+// RemoveUser deletes a person an administrator removes: their sessions
+// (with their transcripts), sign-ins, shares and group places go; their
+// name is kept for the spend they ran up. A project their group owns, which
+// they happened to create, is recorded as created by actorID instead. Their
+// live sessions must have been ended first.
+func (s *Store) RemoveUser(ctx context.Context, id, actorID int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var own int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE owner_id = ? AND owner_group_id IS NULL`, id).Scan(&own); err != nil {
+		return err
+	}
+	if own > 0 {
+		return ErrOwnsProjects
+	}
+	for _, q := range []string{
+		`INSERT OR REPLACE INTO deleted_users (id, username, display_name, deleted_at) SELECT id, username, display_name, ? FROM users WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, s.now().Unix(), id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET owner_id = ? WHERE owner_id = ? AND owner_group_id IS NOT NULL`, actorID, id); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM sessions WHERE user_id = ?`,
+		`DELETE FROM members WHERE user_id = ?`,
+		`DELETE FROM users WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ProjectsOwnedBy is the projects a person owns themselves (not through a
+// group).
+func (s *Store) ProjectsOwnedBy(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM projects WHERE owner_id = ? AND owner_group_id IS NULL ORDER BY name`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }

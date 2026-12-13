@@ -223,6 +223,7 @@ function SessionTable({ d, liveOnly = false }: { d: ProjectDetail; liveOnly?: bo
           <TableHead className="w-full">Branch</TableHead>
           <TableHead>State</TableHead>
           <TableHead className="hidden @xl:table-cell">Started</TableHead>
+          <TableHead className="hidden @2xl:table-cell">Ended</TableHead>
           <TableHead><span className="sr-only">Actions</span></TableHead>
         </TableRow>
       </TableHeader>
@@ -245,6 +246,7 @@ function SessionTable({ d, liveOnly = false }: { d: ProjectDetail; liveOnly?: bo
               </TableCell>
               <TableCell><StatusBadge status={x.state} /></TableCell>
               <TableCell className="hidden text-muted-foreground @xl:table-cell"><RelativeTime iso={x.created_at} /></TableCell>
+              <TableCell className="hidden text-muted-foreground @2xl:table-cell"><RelativeTime iso={x.ended_at ?? ""} /></TableCell>
               <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
                 {(mayEnd(x) || mayDelete(x)) && (
                   <DropdownMenu>

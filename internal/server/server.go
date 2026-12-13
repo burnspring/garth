@@ -119,6 +119,8 @@ type Server struct {
 
 	toftMu sync.Mutex
 	toftBy map[string]*toftSession // sessions' Toft sign-ins, kept in the store too (toftkeys.go)
+	shipMu sync.Mutex
+	ships  map[string]*shipState // a fix session's Ship, by session (ship.go)
 	// revoking is held while Toft keys are being revoked.
 	revoking chan struct{}
 	iss      issuer // Garth's signing key, as Toft's trusted issuer
@@ -275,6 +277,7 @@ func (s *Server) UIHandler() http.Handler {
 	mux.HandleFunc("GET /api/me/profile", u(s.getProfile))
 	mux.HandleFunc("PATCH /api/me/profile", u(s.patchProfile))
 	mux.HandleFunc("GET /api/me/sign-ins", u(s.signIns))
+	mux.HandleFunc("GET /api/users/{name}/avatar", u(s.userAvatar))
 	mux.HandleFunc("DELETE /api/me/sign-ins/{id}", u(s.revokeSignIn))
 	mux.HandleFunc("DELETE /api/me/sign-ins", u(s.revokeOtherSignIns))
 
@@ -326,6 +329,9 @@ func (s *Server) UIHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/sessions/{id}", u(s.stopSession))
 	mux.HandleFunc("POST /api/sessions/{id}/delete", u(s.deleteSession))
 	mux.HandleFunc("POST /api/sessions/{id}/merge", u(s.mergeSession))
+	mux.HandleFunc("GET /api/sessions/{id}/ship", u(s.getShip))
+	mux.HandleFunc("POST /api/sessions/{id}/ship", u(s.shipSession))
+	mux.HandleFunc("POST /api/sessions/{id}/ship/rollback", u(s.rollbackShip))
 	mux.HandleFunc("GET /api/sessions/{id}/instruction-changes", u(s.instructionChanges))
 	mux.HandleFunc("GET /api/sessions/{id}/instructions", u(s.sessionInstructions))
 	mux.HandleFunc("GET /api/sessions/{id}/ws", u(s.relay))
@@ -425,6 +431,8 @@ func (s *Server) UIHandler() http.Handler {
 	// Administration.
 	mux.HandleFunc("GET /api/admin/users", a(s.adminUsers))
 	mux.HandleFunc("PATCH /api/admin/users/{name}", a(s.adminPatchUser))
+	mux.HandleFunc("DELETE /api/admin/users/{name}", a(s.adminDeleteUser))
+	mux.HandleFunc("DELETE /api/admin/projects/{id}", a(s.adminDeleteProject))
 	mux.HandleFunc("GET /api/admin/audit", a(s.adminAudit))
 	mux.HandleFunc("GET /api/admin/projects", a(s.adminProjects))
 	mux.HandleFunc("GET /api/admin/system", a(s.systemInfo))
